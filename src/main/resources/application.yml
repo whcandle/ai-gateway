@@ -1,0 +1,21 @@
+# src/main/resources/application.yml
+server:
+  port: 8081
+
+gateway:
+  # 同时最多跑几个 pipeline 请求（MVP 建议 2~3）
+  maxConcurrent: 2
+
+  # 幂等：处理中锁TTL（秒），防止死锁
+  idempotencyLockTtlSeconds: 120
+  # 幂等：成功结果TTL（秒）
+  idempotencyResultTtlSeconds: 3600
+
+  # 设备白名单（MVP 简化）
+  deviceAllowList:
+    - kiosk-001
+    - kiosk-002
+
+pipeline:
+  baseUrl: http://localhost:9002
+  timeoutSeconds: 30
