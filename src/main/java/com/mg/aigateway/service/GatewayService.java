@@ -1,6 +1,7 @@
 package com.mg.aigateway.service;
 
 import com.mg.aigateway.config.GatewayConfig;
+import com.mg.aigateway.config.TemplateSpec;
 import com.mg.aigateway.dto.AiProcessRequest;
 import com.mg.aigateway.dto.AiProcessResponse;
 import com.mg.aigateway.dto.PipelineRequest;
@@ -12,7 +13,6 @@ import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeoutException;
 
 @Service
 public class GatewayService {
@@ -22,6 +22,7 @@ public class GatewayService {
   private final PipelineClient pipelineClient;
   private final ConcurrencyGate gate;
   private final GatewayConfig cfg;
+  private final TemplateConfigService templateConfigService;
 
   private final int pipelineTimeoutSeconds;
 
@@ -30,12 +31,14 @@ public class GatewayService {
           IdempotencyStore idem,
           PipelineClient pipelineClient,
           GatewayConfig cfg,
+          TemplateConfigService templateConfigService,
           @Value("${pipeline.timeoutSeconds:30}") int pipelineTimeoutSeconds
   ) {
     this.auth = auth;
     this.idem = idem;
     this.pipelineClient = pipelineClient;
     this.cfg = cfg;
+    this.templateConfigService = templateConfigService;
     this.pipelineTimeoutSeconds = pipelineTimeoutSeconds;
     this.gate = new ConcurrencyGate(cfg.getMaxConcurrent());
   }
@@ -86,36 +89,43 @@ public class GatewayService {
         return AiProcessResponse.fail("AI_BUSY", "AI service is busy, please retry", Map.of());
       }
 
-      // 6) build pipeline request
+      // 6) load FULL template from TemplateConfig
+      TemplateSpec tpl = templateConfigService.findEnabled(req.getTemplateId())
+        .orElse(null);
+      if (tpl == null) {
+        idem.releaseLock(idemKey, requestId);
+        return AiProcessResponse.fail("INVALID_INPUT", "template not found or disabled", Map.of("templateId", req.getTemplateId()));
+      }
+
+      // 7) build pipeline request
       PipelineRequest preq = new PipelineRequest();
       preq.setRequestId(requestId);
       preq.setSessionId(req.getSessionId());
       preq.setAttemptIndex(req.getAttemptIndex());
       preq.setRawPath(req.getRawPath());
 
-      // template 结构直接按你 pipeline 需要的字段拼出来（MVP 先透传最小）
-//      Map<String, Object> template = new HashMap<>();
-//      template.put("templateId", req.getTemplateId());
-//      // TODO: 后续从 Fleet 拉完整 template（outputWidth/Height, safeArea, bg/overlayPath, cropMode）
-//      preq.setTemplate(template);
+      Map<String, Object> template = new HashMap<>();
+      template.put("templateId", tpl.getTemplateId());
+      template.put("outputWidth", tpl.getOutputWidth());
+      template.put("outputHeight", tpl.getOutputHeight());
+      template.put("backgroundPath", tpl.getBackgroundPath());
+      template.put("overlayPath", tpl.getOverlayPath());
+      template.put("cropMode", tpl.getCropMode());
 
+      Map<String, Object> safeArea = new HashMap<>();
+      safeArea.put("x", tpl.getSafeArea().getX());
+      safeArea.put("y", tpl.getSafeArea().getY());
+      safeArea.put("w", tpl.getSafeArea().getW());
+      safeArea.put("h", tpl.getSafeArea().getH());
+      template.put("safeArea", safeArea);
 
-      // ✅ 直接透传（优先用 req.template；没有则兜底最小）
-      if (req.getTemplate() != null && !req.getTemplate().isEmpty()) {
-        preq.setTemplate(req.getTemplate());
-      } else {
-        // 兜底：仍然会 422（因为 pipeline 缺必填字段），但能提示你必须传完整 template
-        Map<String, Object> template = new HashMap<>();
-        template.put("templateId", req.getTemplateId());
-        preq.setTemplate(template);
-      }
+      preq.setTemplate(template);
 
-
-
+      // options/output 仍然允许设备端传（MVP）
       preq.setOptions(req.getOptions());
       preq.setOutput(req.getOutput());
 
-      // 7) call pipeline
+      // 8) call pipeline
       PipelineResponse presp = pipelineClient.process(preq, pipelineTimeoutSeconds);
 
       long pipelineLatency = System.currentTimeMillis() - start;
@@ -137,7 +147,7 @@ public class GatewayService {
         );
       }
 
-      // 8) success response
+      // 9) success response
       Map<String, Object> meta = new HashMap<>();
       meta.put("deviceId", deviceId);
       meta.put("idempotencyKey", idemKey);
@@ -146,22 +156,13 @@ public class GatewayService {
 
       AiProcessResponse out = AiProcessResponse.ok(requestId, presp.getPreviewUrl(), presp.getFinalUrl(), meta);
 
-      // 9) save result + release lock
+      // 10) cache + release lock
       idem.saveResult(idemKey, out, cfg.getIdempotencyResultTtlSeconds());
       idem.releaseLock(idemKey, requestId);
 
       return out;
 
-    } catch (RuntimeException e) {
-      // ✅ WebClient/Mono.timeout/.block 超时通常会被包在 RuntimeException 的 cause 链里
-      if (isTimeout(e)) {
-        idem.releaseLock(idemKey, requestId);
-        return AiProcessResponse.fail("TIMEOUT", "pipeline timeout", Map.of("timeoutSeconds", pipelineTimeoutSeconds));
-      }
-      idem.releaseLock(idemKey, requestId);
-      return AiProcessResponse.fail("INTERNAL_ERROR", "gateway internal error", Map.of("reason", safeMsg(e)));
     } catch (Exception e) {
-      // 其他异常
       idem.releaseLock(idemKey, requestId);
       return AiProcessResponse.fail("INTERNAL_ERROR", "gateway internal error", Map.of("reason", safeMsg(e)));
     } finally {
@@ -170,23 +171,6 @@ public class GatewayService {
         try { gate.exit(); } catch (Exception ignore) {}
       }
     }
-  }
-
-  private boolean isTimeout(Throwable e) {
-    Throwable c = e;
-    while (c != null) {
-      if (c instanceof TimeoutException) return true;
-      String name = c.getClass().getName();
-      // netty 常见超时异常（运行时）
-      if ("io.netty.handler.timeout.ReadTimeoutException".equals(name)) return true;
-      if ("io.netty.handler.timeout.WriteTimeoutException".equals(name)) return true;
-      // block(Duration) 的典型超时信息
-      String msg = c.getMessage();
-      if (msg != null && msg.toLowerCase().contains("timeout")) return true;
-
-      c = c.getCause();
-    }
-    return false;
   }
 
   private String safeMsg(Throwable e) {
