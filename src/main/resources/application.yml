@@ -32,7 +32,7 @@ templates:
       overlayPath: "D:/AICreama/booth/templates/tpl_001/overlay_springfest.png"
       safeArea:
         x: 0.10
-        y: 0.10
+        y: 0.05
         w: 0.80
         h: 0.80
       cropMode: FILL

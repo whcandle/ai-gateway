@@ -1,0 +1,1 @@
+{"ok":true,"requestId":"req_d56dc2b210e6","previewUrl":"http://localhost:9002/files/preview/sess_cc_2/0.jpg","finalUrl":"http://localhost:9002/files/final/sess_cc_2/0.jpg","meta":{"pipelineLatencyMs":133,"idempotencyKey":"sess_cc_2#0#tpl_test","deviceId":"kiosk-001","steps":[{"name":"SEGMENT","ms":0},{"name":"BACKGROUND","ms":3},{"name":"COMPOSE","ms":69}]},"error":null}
