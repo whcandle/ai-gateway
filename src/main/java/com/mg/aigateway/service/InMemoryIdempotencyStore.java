@@ -1,6 +1,7 @@
 package com.mg.aigateway.service;
 
 import com.mg.aigateway.dto.AiProcessResponse;
+import com.mg.aigateway.dto.AiV2ProcessResponse;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -16,20 +17,37 @@ public class InMemoryIdempotencyStore implements IdempotencyStore {
     Instant expireAt;
   }
 
-  private static class ResultRec {
+  private static class ResultRecV1 {
     AiProcessResponse resp;
     Instant expireAt;
   }
 
+  private static class ResultRecV2 {
+    AiV2ProcessResponse resp;
+    Instant expireAt;
+  }
+
   private final Map<String, LockRec> locks = new ConcurrentHashMap<>();
-  private final Map<String, ResultRec> results = new ConcurrentHashMap<>();
+  private final Map<String, ResultRecV1> resultsV1 = new ConcurrentHashMap<>();
+  private final Map<String, ResultRecV2> resultsV2 = new ConcurrentHashMap<>();
 
   @Override
   public Optional<AiProcessResponse> getResult(String key) {
-    ResultRec rec = results.get(key);
+    ResultRecV1 rec = resultsV1.get(key);
     if (rec == null) return Optional.empty();
     if (rec.expireAt.isBefore(Instant.now())) {
-      results.remove(key);
+      resultsV1.remove(key);
+      return Optional.empty();
+    }
+    return Optional.of(rec.resp);
+  }
+
+  @Override
+  public Optional<AiV2ProcessResponse> getResultV2(String key) {
+    ResultRecV2 rec = resultsV2.get(key);
+    if (rec == null) return Optional.empty();
+    if (rec.expireAt.isBefore(Instant.now())) {
+      resultsV2.remove(key);
       return Optional.empty();
     }
     return Optional.of(rec.resp);
@@ -51,10 +69,18 @@ public class InMemoryIdempotencyStore implements IdempotencyStore {
 
   @Override
   public void saveResult(String key, AiProcessResponse resp, int ttlSeconds) {
-    ResultRec rec = new ResultRec();
+    ResultRecV1 rec = new ResultRecV1();
     rec.resp = resp;
     rec.expireAt = Instant.now().plusSeconds(ttlSeconds);
-    results.put(key, rec);
+    resultsV1.put(key, rec);
+  }
+
+  @Override
+  public void saveResultV2(String key, AiV2ProcessResponse resp, int ttlSeconds) {
+    ResultRecV2 rec = new ResultRecV2();
+    rec.resp = resp;
+    rec.expireAt = Instant.now().plusSeconds(ttlSeconds);
+    resultsV2.put(key, rec);
   }
 
   @Override

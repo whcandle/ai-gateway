@@ -2,61 +2,65 @@ package com.mg.aigateway.api;
 
 import com.mg.aigateway.dto.AiV2ProcessRequest;
 import com.mg.aigateway.dto.AiV2ProcessResponse;
+import com.mg.aigateway.service.GatewayService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-
 /**
  * V2 API Controller
- * 
- * 提供 /ai/v2/process 接口
- * 当前实现为占位实现，返回假数据，不调用 pipeline 服务
+ *
+ * 提供 /ai/v2/process 接口，委托给 GatewayService.processV2(...)
  */
 @RestController
 @RequestMapping("/ai/v2")
 public class AiV2Controller {
 
+  private final GatewayService gateway;
+
+  public AiV2Controller(GatewayService gateway) {
+    this.gateway = gateway;
+  }
+
   /**
-   * V2 处理接口（占位实现）
-   * 
-   * 当前返回固定的成功响应，不调用任何 service
-   * 
-   * @param deviceId 设备 ID（请求头）
-   * @param idempotencyKey 幂等性键（请求头，可选）
-   * @param req 处理请求
-   * @return 处理响应（占位数据）
+   * V2 处理接口
+   *
+   * @param deviceId       设备 ID（请求头，与 v1 保持一致：X-Device-Id）
+   * @param idempotencyKey 幂等性键（请求头，可选，允许为空，由 service 决定实际使用的 key）
+   * @param req            处理请求
+   * @param request        HttpServletRequest，用于计算网关 baseUrl（支持 X-Forwarded-*）
+   * @return 处理响应（由 GatewayService 调用 pipeline v2 返回）
    */
   @PostMapping("/process")
   public AiV2ProcessResponse process(
     @RequestHeader(name = "X-Device-Id") String deviceId,
     @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
-    @Valid @RequestBody AiV2ProcessRequest req
+    @Valid @RequestBody AiV2ProcessRequest req,
+    HttpServletRequest request
   ) {
-    // 构建 meta 信息
-    Map<String, Object> meta = new HashMap<>();
-    
-    // notes 包含 V2_STUB
-    Map<String, Object> note = new HashMap<>();
-    note.put("code", "V2_STUB");
-    note.put("message", "This is a stub response. V2 implementation is in progress.");
-    note.put("details", Map.of("version", "v2", "status", "stub"));
-    
-    meta.put("notes", List.of(note));
-    meta.put("timing", Map.of("totalMs", 0));
-    meta.put("template", Map.of(
-      "templateCode", req.getTemplateCode(),
-      "versionSemver", req.getVersionSemver()
-    ));
-    
-    // 返回占位响应
-    return AiV2ProcessResponse.ok(
-      "debug",  // requestId
-      "http://localhost:9002/files/preview/debug/preview.png",  // previewUrl 占位
-      "http://localhost:9002/files/final/debug/final.png",     // finalUrl 占位
-      meta
-    );
+    // 计算网关 baseUrl：优先使用 X-Forwarded-Proto + X-Forwarded-Host，其次使用本地 scheme/host/port
+    String baseUrl = resolveBaseUrl(request);
+    return gateway.processV2(deviceId, idempotencyKey, req, baseUrl);
+  }
+
+  private String resolveBaseUrl(HttpServletRequest request) {
+    String proto = request.getHeader("X-Forwarded-Proto");
+    String host = request.getHeader("X-Forwarded-Host");
+
+    if (proto != null && !proto.isBlank() && host != null && !host.isBlank()) {
+      return proto + "://" + host;
+    }
+
+    String scheme = request.getScheme();
+    String serverName = request.getServerName();
+    int port = request.getServerPort();
+
+    boolean isDefaultPort = ("http".equalsIgnoreCase(scheme) && port == 80)
+      || ("https".equalsIgnoreCase(scheme) && port == 443);
+
+    if (isDefaultPort) {
+      return scheme + "://" + serverName;
+    }
+    return scheme + "://" + serverName + ":" + port;
   }
 }
